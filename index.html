@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>VELOCE LUXE — 3D McLaren × New York</title>
+  <link rel="icon" href="data:," />
   <style>
     :root {
       --gold: #f5c542;
@@ -301,6 +302,7 @@
         boosting: false,
         distance: 0,
         score: 0,
+        scoreFloat: 0,
         frameCount: 0,
         menuAngle: 0,
         hintTimer: 6
@@ -412,16 +414,16 @@
         }, false);
 
         scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x0b1324);
-        scene.fog = new THREE.FogExp2(0x0b1324, 0.0048);
+        scene.background = new THREE.Color(0x162238);
+        scene.fog = new THREE.FogExp2(0x162238, 0.0016);
 
-        camera = new THREE.PerspectiveCamera(58, window.innerWidth / Math.max(1, window.innerHeight), 0.25, 420);
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / Math.max(1, window.innerHeight), 0.25, 1200);
         camera.position.set(0, 3.6, 10.5);
 
         // Clean night lighting rig
-        const hemi = new THREE.HemisphereLight(0xb8c8ff, 0x1e293b, 1.55);
+        const hemi = new THREE.HemisphereLight(0xd8e4ff, 0x334155, 1.85);
         scene.add(hemi);
-        const sun = new THREE.DirectionalLight(0xfff1d0, 1.9);
+        const sun = new THREE.DirectionalLight(0xfff4d6, 2.2);
         sun.position.set(40, 80, 35);
         scene.add(sun);
         const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
@@ -572,22 +574,36 @@
           NYC_URLS,
           (gltf) => {
             const city = gltf.scene;
+            nycGroup = new THREE.Group();
+            nycGroup.add(city);
+            scene.add(nycGroup);
+            nycGroup.updateMatrixWorld(true);
+
             const box = new THREE.Box3().setFromObject(city);
             const size = box.getSize(new THREE.Vector3());
             const maxDim = Math.max(size.x, size.y, size.z, 0.001);
             // Scale full New York map large enough to drive on smoothly
             const targetSize = 260;
             const scale = targetSize / maxDim;
-            city.scale.setScalar(scale);
+            city.scale.multiplyScalar(scale);
+            nycGroup.updateMatrixWorld(true);
 
             const box2 = new THREE.Box3().setFromObject(city);
             const center = box2.getCenter(new THREE.Vector3());
-            city.position.set(-center.x, -box2.min.y, -center.z);
+            city.position.x -= center.x;
+            city.position.y -= box2.min.y;
+            city.position.z -= center.z;
+            nycGroup.updateMatrixWorld(true);
 
-            worldBounds.minX = -(box2.max.x - box2.min.x) * 0.44;
-            worldBounds.maxX =  (box2.max.x - box2.min.x) * 0.44;
-            worldBounds.minZ = -(box2.max.z - box2.min.z) * 0.44;
-            worldBounds.maxZ =  (box2.max.z - box2.min.z) * 0.44;
+            const finalBox = new THREE.Box3().setFromObject(city);
+            const finalSize = finalBox.getSize(new THREE.Vector3());
+            worldBounds.minX = finalBox.min.x + Math.max(4, finalSize.x * 0.06);
+            worldBounds.maxX = finalBox.max.x - Math.max(4, finalSize.x * 0.06);
+            worldBounds.minZ = finalBox.min.z + Math.max(4, finalSize.z * 0.06);
+            worldBounds.maxZ = finalBox.max.z - Math.max(4, finalSize.z * 0.06);
+            worldBounds.topY = finalBox.max.y + 40;
+            worldBounds.sizeX = finalSize.x;
+            worldBounds.sizeZ = finalSize.z;
 
             nycMeshes = [];
             const seenTex = new Set();
@@ -595,7 +611,7 @@
               if (obj.isMesh) {
                 obj.castShadow = false;
                 obj.receiveShadow = false;
-                obj.frustumCulled = true;
+                obj.frustumCulled = false; // prevent bounding-sphere pop-out on quantized meshes
                 nycMeshes.push(obj);
                 const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
                 for (let i = 0; i < mats.length; i++) {
@@ -614,17 +630,11 @@
                     }
                   }
                 }
-                obj.updateMatrix();
                 obj.matrixAutoUpdate = false;
               }
             });
 
-            nycGroup = new THREE.Group();
-            nycGroup.add(city);
-            scene.add(nycGroup);
             nycGroup.updateMatrixWorld(true);
-
-            // Pick a clean flat ground/road spawn point near center using raycasting
             findSafeSpawn();
             state.nycReady = true;
 
@@ -652,27 +662,49 @@
       }
 
       function findSafeSpawn() {
+        const fromY = worldBounds.topY || 140;
+        const sx = Math.max(20, (worldBounds.sizeX || 120) * 0.32);
+        const sz = Math.max(20, (worldBounds.sizeZ || 120) * 0.32);
+        const stepX = sx / 3;
+        const stepZ = sz / 3;
         const candidates = [];
-        // Sample a small grid around center to find a flat road/ground level (not a tall skyscraper roof)
-        for (let gx = -30; gx <= 30; gx += 10) {
-          for (let gz = -30; gz <= 30; gz += 10) {
-            const h = sampleGroundY(gx, gz, 120);
+
+        for (let gx = -sx; gx <= sx + 0.01; gx += stepX) {
+          for (let gz = -sz; gz <= sz + 0.01; gz += stepZ) {
+            const h = sampleGroundY(gx, gz, fromY);
             if (h !== null && Number.isFinite(h)) {
               candidates.push({ x: gx, z: gz, y: h });
             }
           }
         }
         if (candidates.length) {
-          // Sort by Y ascending so we land on road/ground level, not a skyscraper rooftop
           candidates.sort((a, b) => a.y - b.y);
-          // Pick lower-quartile flat point closest to center
-          const pickPool = candidates.slice(0, Math.max(1, Math.ceil(candidates.length * 0.45)));
-          pickPool.sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z));
-          const best = pickPool[0];
+          const lowPool = candidates.slice(0, Math.max(1, Math.ceil(candidates.length * 0.55)));
+          // Prefer a flat spot with nearby ground hits so we spawn right on the main road/city surface
+          let best = lowPool[0];
+          let bestScore = -1;
+          for (let i = 0; i < lowPool.length; i++) {
+            const p = lowPool[i];
+            let neighbors = 0;
+            for (const [dx, dz] of [[5,0],[-5,0],[0,5],[0,-5]]) {
+              const nh = sampleGroundY(p.x + dx, p.z + dz, p.y + 8);
+              if (nh !== null && Math.abs(nh - p.y) < 3.0) neighbors++;
+            }
+            const distPenalty = Math.hypot(p.x, p.z) * 0.01;
+            const sc = neighbors * 10 - distPenalty;
+            if (sc > bestScore) { bestScore = sc; best = p; }
+          }
           state.spawnX = best.x;
           state.spawnY = best.y;
           state.spawnZ = best.z;
           worldBounds.baseY = best.y;
+          // Aim along the longest axis of the map so you drive straight down the highway!
+          state.spawnYaw = (worldBounds.sizeX || 0) > (worldBounds.sizeZ || 0) ? Math.PI / 2 : 0;
+        } else {
+          state.spawnX = 0;
+          state.spawnY = 1.0;
+          state.spawnZ = 0;
+          state.spawnYaw = 0;
         }
         resetCarToSpawn();
       }
@@ -682,7 +714,7 @@
         state.y = state.spawnY;
         state.z = state.spawnZ;
         lastGroundY = state.spawnY;
-        state.yaw = 0;
+        state.yaw = state.spawnYaw || 0;
         state.speed = 0;
         state.steerVisual = 0;
         carPivot.position.set(state.x, state.y, state.z);
@@ -696,7 +728,7 @@
         el.startOverlay.classList.remove('hidden');
         state.mode = 'menu';
         setBadge(
-          state.carReady && state.nycReady ? '3D McLaren + New York Ready ✓' :
+          state.carReady && state.nycReady ? `3D Ready ✓ (${nycMeshes.length} NYC meshes)` :
           state.carReady ? '3D McLaren Ready' :
           state.nycReady ? '3D New York Ready' : '3D Load Issue — Check Console',
           2600
@@ -840,7 +872,7 @@
         // Throttle / Brake
         const wantsBoost = state.boosting || keys.ShiftLeft || keys.ShiftRight || keys.Space;
         const canBoost = wantsBoost && state.nitro > 1;
-        let targetSpeed = 16; // gentle auto-cruise for effortless mobile play
+        let targetSpeed = 12; // smooth cruise speed
         if (keys.ArrowUp || keys.KeyW) targetSpeed = MAX_SPEED;
         else if (keys.ArrowDown || keys.KeyS) targetSpeed = -12;
         if (canBoost) targetSpeed = NITRO_SPEED;
@@ -862,21 +894,34 @@
         // Move forward along car heading (-Z when yaw=0)
         const fx = -Math.sin(state.yaw);
         const fz = -Math.cos(state.yaw);
-        state.x += fx * state.speed * dt;
-        state.z += fz * state.speed * dt;
+        const nextX = state.x + fx * state.speed * dt;
+        const nextZ = state.z + fz * state.speed * dt;
 
-        // Keep comfortably inside New York model bounds
-        if (state.x < worldBounds.minX) { state.x = worldBounds.minX; state.yaw += dt * 1.4; }
-        if (state.x > worldBounds.maxX) { state.x = worldBounds.maxX; state.yaw -= dt * 1.4; }
-        if (state.z < worldBounds.minZ) { state.z = worldBounds.minZ; state.yaw += dt * 1.4; }
-        if (state.z > worldBounds.maxZ) { state.z = worldBounds.maxZ; state.yaw -= dt * 1.4; }
-
-        // Raycast actual 3D ground height every 2 frames for zero hang
-        state.frameCount++;
-        if (state.nycReady && (state.frameCount % 2 === 0)) {
-          const hitY = sampleGroundY(state.x, state.z, state.y + 4.0);
-          if (hitY !== null && Math.abs(hitY - state.y) < 3.5) {
-            lastGroundY = hitY;
+        // Clamp strictly inside real New York bounding box & turn smoothly back if hitting edge
+        if (nextX < worldBounds.minX || nextX > worldBounds.maxX || nextZ < worldBounds.minZ || nextZ > worldBounds.maxZ) {
+          const toCenterYaw = Math.atan2(-(state.x), -(state.z));
+          const diff = Math.atan2(Math.sin(toCenterYaw - state.yaw), Math.cos(toCenterYaw - state.yaw));
+          state.yaw += diff * Math.min(1, dt * 4.5);
+          state.speed *= 0.9;
+        } else {
+          state.frameCount++;
+          let allowMove = true;
+          if (state.nycReady && (state.frameCount % 2 === 0)) {
+            const hitY = sampleGroundY(nextX, nextZ, state.y + 6.0);
+            if (hitY !== null && Math.abs(hitY - state.y) < 5.0) {
+              lastGroundY = hitY;
+            } else if (hitY === null) {
+              // Prevent driving off edge of the road mesh into empty space!
+              allowMove = false;
+              const toSpawnYaw = Math.atan2(state.spawnX - state.x, state.spawnZ - state.z);
+              const diff = Math.atan2(Math.sin(toSpawnYaw - state.yaw), Math.cos(toSpawnYaw - state.yaw));
+              state.yaw += diff * Math.min(1, dt * 5.0);
+              state.speed *= 0.85;
+            }
+          }
+          if (allowMove) {
+            state.x = nextX;
+            state.z = nextZ;
           }
         }
         state.y += (lastGroundY - state.y) * Math.min(1, dt * 14);
@@ -904,7 +949,8 @@
         // Score & HUD
         const stepDist = Math.abs(state.speed * dt);
         state.distance += stepDist * 0.008;
-        state.score += Math.round(stepDist * (canBoost ? 3 : 1.5));
+        state.scoreFloat += stepDist * (canBoost ? 3.0 : 1.5);
+        state.score = Math.floor(state.scoreFloat);
         if (state.score > bestScore) {
           bestScore = state.score;
           try { localStorage.setItem('veloce_3d_best', String(bestScore)); } catch {}
