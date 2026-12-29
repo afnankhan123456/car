@@ -642,7 +642,6 @@
                 obj.castShadow = false;
                 obj.receiveShadow = false;
                 obj.frustumCulled = false;
-                if (obj.geometry) dequantizePos(obj.geometry);
                 nycMeshes.push(obj);
                 const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
                 let matNames = '';
@@ -922,36 +921,7 @@
             blocked = true;
           }
 
-          // 1) Wall / Barrier / Building collision check (short horizontal ray from car bumper)
-          if (!blocked && wallMeshes.length) {
-            const dirSign = state.speed >= 0 ? 1 : -1;
-            rayOrigin.set(state.x, state.y + 0.85, state.z);
-            fwdRay.set(fx * dirSign, 0, fz * dirSign).normalize();
-            raycaster.set(rayOrigin, fwdRay);
-            raycaster.far = 2.7;
-            const wallHits = raycaster.intersectObjects(wallMeshes, false);
-            raycaster.far = Infinity;
-            if (wallHits.length > 0 && wallHits[0].distance < 2.6) {
-              blocked = true;
-            }
-          }
-
-          // 2) Road-only check + smooth Y elevation following (using de-quantized Float32 roadMeshes!)
-          if (!blocked && roadMeshes.length) {
-            const probeX = nextX + fx * (state.speed >= 0 ? 1.4 : -1.4);
-            const probeZ = nextZ + fz * (state.speed >= 0 ? 1.4 : -1.4);
-            rayOrigin.set(probeX, state.y + 3.5, probeZ);
-            raycaster.set(rayOrigin, rayDown);
-            raycaster.far = 8.0;
-            const rHits = raycaster.intersectObjects(roadMeshes, false);
-            raycaster.far = Infinity;
-            if (rHits.length > 0 && Math.abs(rHits[0].point.y - state.y) < 3.0) {
-              lastGroundY = rHits[0].point.y;
-            } else {
-              // Off-road (grass, river, empty gap) — stop cleanly!
-              blocked = true;
-            }
-          }
+          // Keep original interleaved Meshopt geometry untouched for crisp zero-glitch rendering
 
           if (blocked) {
             state.speed = 0;
