@@ -374,7 +374,12 @@
       let nycMeshes = [];
       let roadMeshes = [];
       let wallMeshes = [];
+      let roadColliders = [];
+      let wallColliders = [];
       const fwdRay = new THREE.Vector3();
+      const sideVec = new THREE.Vector3();
+      const tmpV = new THREE.Vector3();
+      const colMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
       let badgeTimer = null;
 
       // Pre-allocated math objects (zero GC per frame)
@@ -667,7 +672,43 @@
                 obj.matrixAutoUpdate = false;
               }
             });
-            console.log('[NYC] Classified -> roads:', roadMeshes.length, 'walls:', wallMeshes.length);
+            // Build SAFE read-only Float32 collision meshes using getX/Y/Z (handles InterleavedBufferAttribute + normalized INT16!)
+            // Original rendering geometry is NEVER touched => ZERO visual glitches!
+            const makeReadOnlyCollider = (srcMesh) => {
+              const g = srcMesh.geometry;
+              if (!g || !g.attributes || !g.attributes.position) return null;
+              const pos = g.attributes.position;
+              const idx = g.index;
+              const count = idx ? idx.count : pos.count;
+              if (count < 3) return null;
+              const verts = new Float32Array(count * 3);
+              srcMesh.updateWorldMatrix(true, false);
+              const wm = srcMesh.matrixWorld;
+              for (let i = 0; i < count; i++) {
+                const vi = idx ? idx.getX(i) : i;
+                tmpV.set(pos.getX(vi), pos.getY(vi), pos.getZ(vi)).applyMatrix4(wm);
+                verts[i * 3]     = tmpV.x;
+                verts[i * 3 + 1] = tmpV.y;
+                verts[i * 3 + 2] = tmpV.z;
+              }
+              const cg = new THREE.BufferGeometry();
+              cg.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+              cg.computeBoundingBox();
+              cg.computeBoundingSphere();
+              return new THREE.Mesh(cg, colMat);
+            };
+
+            roadColliders = [];
+            wallColliders = [];
+            for (let i = 0; i < roadMeshes.length; i++) {
+              const c = makeReadOnlyCollider(roadMeshes[i]);
+              if (c) roadColliders.push(c);
+            }
+            for (let i = 0; i < wallMeshes.length; i++) {
+              const c = makeReadOnlyCollider(wallMeshes[i]);
+              if (c) wallColliders.push(c);
+            }
+            console.log('[NYC] Safe colliders ready -> roads:', roadColliders.length, 'walls:', wallColliders.length);
 
             nycGroup.updateMatrixWorld(true);
             findSafeSpawn();
@@ -704,7 +745,26 @@
         state.spawnZ = 4.6;
         state.spawnYaw = Math.PI / 2;
         worldBounds.baseY = 9.81;
-        console.log('[Spawn] Fixed verified road:', { x: state.spawnX, y: state.spawnY, z: state.spawnZ });
+        // Snap spawn Y directly onto real read-only road collider surface
+        if (roadColliders.length) {
+          rayOrigin.set(state.spawnX, 30, state.spawnZ);
+          raycaster.set(rayOrigin, rayDown);
+          raycaster.far = 40;
+          const sh = raycaster.intersectObjects(roadColliders, false);
+          raycaster.far = Infinity;
+          if (sh.length) {
+            // Pick road hit closest to median Y (9.81) so we never snap onto an upper overpass
+            let bestY = sh[0].point.y;
+            let bestD = Math.abs(bestY - 9.81);
+            for (let i = 1; i < sh.length; i++) {
+              const d = Math.abs(sh[i].point.y - 9.81);
+              if (d < bestD) { bestD = d; bestY = sh[i].point.y; }
+            }
+            state.spawnY = bestY + 0.06;
+            worldBounds.baseY = state.spawnY;
+          }
+        }
+        console.log('[Spawn] Road locked:', { x: state.spawnX, y: state.spawnY.toFixed(2), z: state.spawnZ });
         resetCarToSpawn();
       }
 
@@ -914,23 +974,82 @@
         const nextZ = state.z + fz * stepLen;
 
         if (Math.abs(stepLen) > 0.0001) {
-          let blocked = false;
-
-          // Map outer boundary guard
+          // Seamless endless loop: if reaching outer end of highway, smoothly loop back onto main road keeping speed!
           if (nextX < worldBounds.minX || nextX > worldBounds.maxX || nextZ < worldBounds.minZ || nextZ > worldBounds.maxZ) {
-            blocked = true;
-          }
-
-          // Keep original interleaved Meshopt geometry untouched for crisp zero-glitch rendering
-
-          if (blocked) {
-            state.speed = 0;
+            const keepSpeed = state.speed;
+            state.x = state.spawnX;
+            state.y = state.spawnY;
+            state.z = state.spawnZ;
+            state.yaw = state.spawnYaw || Math.PI / 2;
+            lastGroundY = state.spawnY;
+            state.speed = keepSpeed;
           } else {
-            state.x = nextX;
-            state.z = nextZ;
+            let blocked = false;
+            const dirSign = state.speed >= 0 ? 1 : -1;
+
+            // 1) Wall / Barrier / Railing collision (3 short bumper rays: center, left, right)
+            if (wallColliders.length) {
+              sideVec.set(-fz, 0, fx); // perpendicular right vector
+              const offsets = [0, -0.78, 0.78];
+              for (let o = 0; o < offsets.length; o++) {
+                rayOrigin.set(
+                  state.x + sideVec.x * offsets[o],
+                  state.y + 0.9,
+                  state.z + sideVec.z * offsets[o]
+                );
+                fwdRay.set(fx * dirSign, 0, fz * dirSign).normalize();
+                raycaster.set(rayOrigin, fwdRay);
+                raycaster.far = 2.6;
+                const wHits = raycaster.intersectObjects(wallColliders, false);
+                raycaster.far = Infinity;
+                if (wHits.length > 0 && wHits[0].distance < 2.35) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+
+            // 2) Road-only check + exact surface height (NEVER sink into road, NEVER drive onto grass!)
+            if (!blocked && roadColliders.length) {
+              const probeX = nextX + fx * (dirSign * 1.1);
+              const probeZ = nextZ + fz * (dirSign * 1.1);
+              rayOrigin.set(probeX, state.y + 4.5, probeZ);
+              raycaster.set(rayOrigin, rayDown);
+              raycaster.far = 10.0;
+              const rHits = raycaster.intersectObjects(roadColliders, false);
+              raycaster.far = Infinity;
+              if (rHits.length > 0) {
+                // Choose road hit closest to current car height so overpasses never yank the car upward
+                let bestY = null;
+                let bestDiff = 3.2;
+                for (let i = 0; i < rHits.length; i++) {
+                  const hy = rHits[i].point.y;
+                  const diff = Math.abs(hy - state.y);
+                  if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestY = hy;
+                  }
+                }
+                if (bestY !== null) {
+                  lastGroundY = bestY + 0.06;
+                } else {
+                  blocked = true;
+                }
+              } else {
+                // Off-road: stop cleanly so car stays strictly on the road!
+                blocked = true;
+              }
+            }
+
+            if (blocked) {
+              state.speed = 0;
+            } else {
+              state.x = nextX;
+              state.z = nextZ;
+            }
           }
         }
-        state.y += (lastGroundY - state.y) * Math.min(1, dt * 12);
+        state.y += (lastGroundY - state.y) * Math.min(1, dt * 16);
 
         carPivot.position.set(state.x, state.y, state.z);
         carPivot.rotation.set(0, state.yaw, -state.steerVisual * 0.06);
