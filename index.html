@@ -594,6 +594,10 @@
         'https://cdn.jsdelivr.net/gh/afnankhan123456/car@main/mclaren_600lt-v1-compressed.glb',
         'https://raw.githubusercontent.com/afnankhan123456/car/main/mclaren_600lt-v1-compressed.glb'
       ];
+      const NYC_URLS = [
+        'https://cdn.jsdelivr.net/gh/afnankhan123456/car@main/newyork.glb',
+        'https://raw.githubusercontent.com/afnankhan123456/car/main/newyork.glb'
+      ];
       const car3d = {
         canvas: document.getElementById('car3dCanvas'),
         badge: document.getElementById('modelBadge'),
@@ -601,6 +605,8 @@
         scene: null,
         camera: null,
         model: null,
+        nyc: null,
+        nycReady: false,
         ready: false,
         failed: false,
         tireScreenY: 0,
@@ -615,13 +621,13 @@
         }
         try {
           car3d.renderer = new THREE.WebGLRenderer({ canvas: car3d.canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-          car3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+          car3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
           car3d.renderer.outputEncoding = THREE.sRGBEncoding;
           car3d.renderer.toneMapping = THREE.ACESFilmicToneMapping;
           car3d.renderer.toneMappingExposure = 1.25;
 
           car3d.scene = new THREE.Scene();
-          car3d.camera = new THREE.PerspectiveCamera(42, W / Math.max(1, H), 0.1, 60);
+          car3d.camera = new THREE.PerspectiveCamera(42, W / Math.max(1, H), 0.1, 140);
           car3d.camera.position.set(0, 1.38, 5.4);
           car3d.camera.lookAt(0, 0.35, 0);
 
@@ -654,7 +660,7 @@
           const tryLoad = () => {
             if (urlIdx >= MCLAREN_URLS.length) {
               car3d.failed = true;
-              if (car3d.badge) { car3d.badge.textContent = 'Model load failed • HD Sprite Active'; setTimeout(() => car3d.badge.classList.add('hidden'), 3000); }
+              if (car3d.badge) { car3d.badge.textContent = 'HD Car Active • Loading NYC...'; } setTimeout(() => loadNYC3D(loader), 400);
               return;
             }
             const url = MCLAREN_URLS[urlIdx++];
@@ -690,9 +696,10 @@
                 car3d.scene.add(pivot);
                 car3d.ready = true;
                 if (car3d.badge) {
-                  car3d.badge.textContent = '3D McLaren 600LT Loaded ✓';
-                  setTimeout(() => car3d.badge.classList.add('hidden'), 2200);
+                  car3d.badge.textContent = 'McLaren 3D Ready • Loading NYC...';
                 }
+                // Defer NYC 3D load so McLaren & game NEVER hang at startup!
+                setTimeout(() => loadNYC3D(loader), 650);
               },
               undefined,
               () => { tryLoad(); }
@@ -705,6 +712,66 @@
         }
       }
 
+      function loadNYC3D(loader) {
+        if (!car3d.scene || !loader || car3d.nycReady) return;
+        let idx = 0;
+        const tryNYC = () => {
+          if (idx >= NYC_URLS.length) {
+            if (car3d.badge) {
+              car3d.badge.textContent = car3d.ready ? '3D McLaren 600LT Ready ✓' : 'HD World Ready';
+              setTimeout(() => car3d.badge.classList.add('hidden'), 2000);
+            }
+            return;
+          }
+          const url = NYC_URLS[idx++];
+          loader.load(
+            url,
+            (gltf) => {
+              const city = gltf.scene;
+              // Normalize & push far behind road horizon so it NEVER blocks player car or road!
+              const box = new THREE.Box3().setFromObject(city);
+              const size = box.getSize(new THREE.Vector3());
+              const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+              const scale = 34 / maxDim;
+              city.scale.setScalar(scale);
+
+              const box2 = new THREE.Box3().setFromObject(city);
+              const center = box2.getCenter(new THREE.Vector3());
+              city.position.set(-center.x, -box2.min.y - 1.2, -32);
+
+              // ZERO-HANG optimizations: disable shadows, downgrade heavy materials safely, freeze static matrices!
+              city.traverse((obj) => {
+                if (obj.isMesh) {
+                  obj.castShadow = false;
+                  obj.receiveShadow = false;
+                  obj.frustumCulled = true;
+                  if (obj.material) {
+                    obj.material.depthWrite = true;
+                    obj.material.side = THREE.FrontSide;
+                  }
+                  obj.updateMatrix();
+                  obj.matrixAutoUpdate = false;
+                }
+              });
+
+              const cityPivot = new THREE.Group();
+              cityPivot.add(city);
+              car3d.nyc = cityPivot;
+              car3d.nycReady = true;
+              car3d.scene.add(cityPivot);
+
+              if (car3d.badge) {
+                car3d.badge.textContent = '3D McLaren + New York Ready ✓';
+                setTimeout(() => car3d.badge.classList.add('hidden'), 2400);
+              }
+            },
+            undefined,
+            () => { tryNYC(); }
+          );
+        };
+        tryNYC();
+      }
+
       function resizeCar3D() {
         if (!car3d.renderer || !car3d.camera) return;
         car3d.renderer.setSize(W, H, false);
@@ -714,8 +781,21 @@
 
       function renderCar3D(heroY, bounce, blink, use3D) {
         if (!car3d.renderer || !car3d.scene || !car3d.camera) return;
-        if (!use3D || !car3d.ready || blink) {
+        if (!car3d.ready && !car3d.nycReady) {
           car3d.renderer.clear();
+          return;
+        }
+        if (car3d.model) car3d.model.visible = !!(use3D && car3d.ready && !blink);
+        if (car3d.nyc) {
+          // Keep 3D New York skyline softly framed across City & Highway zones (hidden on London Bridge river span!)
+          car3d.nyc.visible = (state.curZoneIdx !== 2);
+          if (car3d.nyc.visible) {
+            car3d.nyc.position.x = Math.sin(state.skyOffset * 0.45) * 4.5 - state.playerX * 1.4;
+            car3d.nyc.position.y = state.mode === 'menu' ? 0.65 : 0.15;
+          }
+        }
+        if (!use3D || !car3d.ready || blink) {
+          car3d.renderer.render(car3d.scene, car3d.camera);
           return;
         }
         // Exact grounded Y: lower on road when playing, nicely framed above garage dock on menu
