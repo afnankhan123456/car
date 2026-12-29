@@ -181,7 +181,7 @@
         </div>
       </div>
 
-      <div id="driveHint" class="drive-hint">W/S or ↑/↓ Drive • A/D or Drag to Steer • Shift/Space Nitro</div>
+      <div id="driveHint" class="drive-hint">Hold W / ↑ (or Drive) to move • Release to Stop • A/D or Drag to Steer</div>
 
       <div class="hud-bottom">
         <div class="telemetry">
@@ -189,7 +189,11 @@
           <div class="nitro-header"><span>NITRO</span><span id="hudNitroPct">100%</span></div>
           <div class="nitro-bg"><div id="nitroFill" class="nitro-fill"></div></div>
         </div>
-        <button id="btnNitro" class="nitro-btn" aria-label="Hold for Nitro">⚡ Nitro</button>
+        <div class="hud-group">
+          <button id="btnBrake" class="icon-btn" style="width:auto; height:48px; padding:0 16px; font-weight:800; font-size:12px;" aria-label="Brake or Reverse">Brake</button>
+          <button id="btnGas" class="icon-btn" style="width:auto; height:48px; padding:0 20px; font-weight:800; font-size:12px; border-color:rgba(245,197,66,0.7); color:#f8e29d;" aria-label="Hold to Drive">Drive</button>
+          <button id="btnNitro" class="nitro-btn" aria-label="Hold for Nitro">⚡ Nitro</button>
+        </div>
       </div>
     </div>
 
@@ -273,7 +277,9 @@
         resetBtn: document.getElementById('resetBtn'),
         muteBtn: document.getElementById('muteBtn'),
         pauseBtn: document.getElementById('pauseBtn'),
-        btnNitro: document.getElementById('btnNitro')
+        btnNitro: document.getElementById('btnNitro'),
+        btnGas: document.getElementById('btnGas'),
+        btnBrake: document.getElementById('btnBrake')
       };
 
       // ================================================================
@@ -300,6 +306,8 @@
         throttle: 0,
         nitro: 100,
         boosting: false,
+        gasHeld: false,
+        brakeHeld: false,
         distance: 0,
         score: 0,
         scoreFloat: 0,
@@ -364,6 +372,9 @@
       // ================================================================
       let renderer, scene, camera, carPivot, carModel, nycGroup, underglowMat, shadowMesh, tailGlowLight;
       let nycMeshes = [];
+      let roadMeshes = [];
+      let wallMeshes = [];
+      const fwdRay = new THREE.Vector3();
       let badgeTimer = null;
 
       // Pre-allocated math objects (zero GC per frame)
@@ -598,17 +609,46 @@
             worldBounds.sizeZ = 195;
             console.log('[NYC] Placed with verified scale:', NYC_SCALE, 'pos:', city.position.toArray());
 
+            // Helper: convert KHR_mesh_quantization INT16 normalized positions to Float32 so Three.js r128 Raycaster is 100% accurate
+            const dequantizePos = (geom) => {
+              const pos = geom && geom.attributes && geom.attributes.position;
+              if (!pos || !pos.normalized) return;
+              const arr = pos.array;
+              if (arr instanceof Float32Array) return;
+              let denom = 1;
+              if (arr instanceof Int16Array) denom = 32767;
+              else if (arr instanceof Uint16Array) denom = 65535;
+              else if (arr instanceof Int8Array) denom = 127;
+              else if (arr instanceof Uint8Array) denom = 255;
+              if (denom === 1) return;
+              const f32 = new Float32Array(arr.length);
+              for (let i = 0; i < arr.length; i++) {
+                f32[i] = Math.max(-1, arr[i] / denom);
+              }
+              geom.setAttribute('position', new THREE.BufferAttribute(f32, pos.itemSize, false));
+              geom.computeBoundingBox();
+              geom.computeBoundingSphere();
+            };
+
+            const isRoadName = (n) => /road|asphalt|highway|intersection|lane|crossing|markings|sidewalk|bridge_baked/i.test(n);
+            const isWallName = (n) => /wall|brick|barrier|bunker|fence|railing|tunnel|bridge_structure|concrete_trim/i.test(n);
+
             nycMeshes = [];
+            roadMeshes = [];
+            wallMeshes = [];
             const seenTex = new Set();
             city.traverse((obj) => {
               if (obj.isMesh) {
                 obj.castShadow = false;
                 obj.receiveShadow = false;
-                obj.frustumCulled = false; // prevent bounding-sphere pop-out on quantized meshes
+                obj.frustumCulled = false;
+                if (obj.geometry) dequantizePos(obj.geometry);
                 nycMeshes.push(obj);
                 const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+                let matNames = '';
                 for (let i = 0; i < mats.length; i++) {
                   const m = mats[i];
+                  if (m.name) matNames += ' ' + m.name;
                   m.depthWrite = true;
                   m.side = THREE.DoubleSide;
                   m.envMapIntensity = 0;
@@ -623,9 +663,12 @@
                     }
                   }
                 }
+                if (isRoadName(matNames)) roadMeshes.push(obj);
+                if (isWallName(matNames)) wallMeshes.push(obj);
                 obj.matrixAutoUpdate = false;
               }
             });
+            console.log('[NYC] Classified -> roads:', roadMeshes.length, 'walls:', wallMeshes.length);
 
             nycGroup.updateMatrixWorld(true);
             findSafeSpawn();
@@ -786,6 +829,16 @@
       el.btnNitro.addEventListener('pointerdown', nitroDown);
       window.addEventListener('pointerup', nitroUp);
       window.addEventListener('pointercancel', nitroUp);
+      const gasDown = (e) => { e.preventDefault(); state.gasHeld = true; audio.resume(); };
+      const gasUp = () => { state.gasHeld = false; };
+      const brakeDown = (e) => { e.preventDefault(); state.brakeHeld = true; audio.resume(); };
+      const brakeUp = () => { state.brakeHeld = false; };
+      el.btnGas.addEventListener('pointerdown', gasDown);
+      window.addEventListener('pointerup', gasUp);
+      window.addEventListener('pointercancel', gasUp);
+      el.btnBrake.addEventListener('pointerdown', brakeDown);
+      window.addEventListener('pointerup', brakeUp);
+      window.addEventListener('pointercancel', brakeUp);
 
       function resize() {
         const w = window.innerWidth, h = Math.max(1, window.innerHeight);
@@ -798,8 +851,8 @@
       // ================================================================
       // MAIN 3D GAME LOOP
       // ================================================================
-      const MAX_SPEED = 42;
-      const NITRO_SPEED = 62;
+      const MAX_SPEED = 14;
+      const NITRO_SPEED = 22;
       let lastTime = performance.now();
 
       function update(dt) {
@@ -820,51 +873,94 @@
           if (state.hintTimer <= 0) el.driveHint.style.opacity = '0';
         }
 
-        // Steering input
+        // Steering input (crisp and easy to control)
         let steer = dragSteer;
         if (keys.ArrowLeft || keys.KeyA) steer = -1;
         else if (keys.ArrowRight || keys.KeyD) steer = 1;
         state.steerVisual += (steer - state.steerVisual) * Math.min(1, dt * 10);
 
-        // Throttle / Brake
-        const wantsBoost = state.boosting || keys.ShiftLeft || keys.ShiftRight || keys.Space;
-        const canBoost = wantsBoost && state.nitro > 1;
-        let targetSpeed = 12; // smooth cruise speed
-        if (keys.ArrowUp || keys.KeyW) targetSpeed = MAX_SPEED;
-        else if (keys.ArrowDown || keys.KeyS) targetSpeed = -12;
-        if (canBoost) targetSpeed = NITRO_SPEED;
+        // STRICT manual throttle: ZERO auto-cruise! Stops completely when released.
+        const gasPressed = !!(keys.ArrowUp || keys.KeyW || state.gasHeld);
+        const brakePressed = !!(keys.ArrowDown || keys.KeyS || state.brakeHeld);
+        const wantsBoost = !!(state.boosting || keys.ShiftLeft || keys.ShiftRight || keys.Space);
+        const canBoost = wantsBoost && gasPressed && state.nitro > 1;
 
-        const accel = targetSpeed > state.speed ? (canBoost ? 28 : 16) : 22;
+        let targetSpeed = 0;
+        if (brakePressed) targetSpeed = -6;
+        else if (canBoost) targetSpeed = NITRO_SPEED;
+        else if (gasPressed) targetSpeed = MAX_SPEED;
+
+        const accel = targetSpeed === 0 ? 18 : (Math.abs(targetSpeed) > Math.abs(state.speed) ? (canBoost ? 14 : 9) : 20);
         state.speed += Math.sign(targetSpeed - state.speed) * Math.min(Math.abs(targetSpeed - state.speed), accel * dt);
+        if (targetSpeed === 0 && Math.abs(state.speed) < 0.15) state.speed = 0;
 
         if (canBoost) {
-          state.nitro = Math.max(0, state.nitro - 28 * dt);
+          state.nitro = Math.max(0, state.nitro - 24 * dt);
         } else {
-          state.nitro = Math.min(100, state.nitro + 12 * dt);
+          state.nitro = Math.min(100, state.nitro + 14 * dt);
         }
 
-        // Turn smoothly scaled by speed
-        const speedDir = state.speed >= 0 ? 1 : -1;
-        const turnRate = 1.65 * Math.min(1, Math.abs(state.speed) / 14);
-        state.yaw -= state.steerVisual * turnRate * speedDir * dt;
+        // Only turn while actually moving
+        if (Math.abs(state.speed) > 0.2) {
+          const speedDir = state.speed >= 0 ? 1 : -1;
+          const turnRate = 1.55 * Math.min(1, Math.abs(state.speed) / 6);
+          state.yaw -= state.steerVisual * turnRate * speedDir * dt;
+        }
 
         // Move forward along car heading (-Z when yaw=0)
         const fx = -Math.sin(state.yaw);
         const fz = -Math.cos(state.yaw);
-        const nextX = state.x + fx * state.speed * dt;
-        const nextZ = state.z + fz * state.speed * dt;
+        const stepLen = state.speed * dt;
+        const nextX = state.x + fx * stepLen;
+        const nextZ = state.z + fz * stepLen;
 
-        // Clamp strictly inside real New York bounding box & turn smoothly back if hitting edge
-        if (nextX < worldBounds.minX || nextX > worldBounds.maxX || nextZ < worldBounds.minZ || nextZ > worldBounds.maxZ) {
-          const toCenterYaw = Math.atan2(-(state.x), -(state.z));
-          const diff = Math.atan2(Math.sin(toCenterYaw - state.yaw), Math.cos(toCenterYaw - state.yaw));
-          state.yaw += diff * Math.min(1, dt * 4.5);
-          state.speed *= 0.9;
-        } else {
-          state.x = nextX;
-          state.z = nextZ;
+        if (Math.abs(stepLen) > 0.0001) {
+          let blocked = false;
+
+          // Map outer boundary guard
+          if (nextX < worldBounds.minX || nextX > worldBounds.maxX || nextZ < worldBounds.minZ || nextZ > worldBounds.maxZ) {
+            blocked = true;
+          }
+
+          // 1) Wall / Barrier / Building collision check (short horizontal ray from car bumper)
+          if (!blocked && wallMeshes.length) {
+            const dirSign = state.speed >= 0 ? 1 : -1;
+            rayOrigin.set(state.x, state.y + 0.85, state.z);
+            fwdRay.set(fx * dirSign, 0, fz * dirSign).normalize();
+            raycaster.set(rayOrigin, fwdRay);
+            raycaster.far = 2.7;
+            const wallHits = raycaster.intersectObjects(wallMeshes, false);
+            raycaster.far = Infinity;
+            if (wallHits.length > 0 && wallHits[0].distance < 2.6) {
+              blocked = true;
+            }
+          }
+
+          // 2) Road-only check + smooth Y elevation following (using de-quantized Float32 roadMeshes!)
+          if (!blocked && roadMeshes.length) {
+            const probeX = nextX + fx * (state.speed >= 0 ? 1.4 : -1.4);
+            const probeZ = nextZ + fz * (state.speed >= 0 ? 1.4 : -1.4);
+            rayOrigin.set(probeX, state.y + 3.5, probeZ);
+            raycaster.set(rayOrigin, rayDown);
+            raycaster.far = 8.0;
+            const rHits = raycaster.intersectObjects(roadMeshes, false);
+            raycaster.far = Infinity;
+            if (rHits.length > 0 && Math.abs(rHits[0].point.y - state.y) < 3.0) {
+              lastGroundY = rHits[0].point.y;
+            } else {
+              // Off-road (grass, river, empty gap) — stop cleanly!
+              blocked = true;
+            }
+          }
+
+          if (blocked) {
+            state.speed = 0;
+          } else {
+            state.x = nextX;
+            state.z = nextZ;
+          }
         }
-        state.y = lastGroundY;
+        state.y += (lastGroundY - state.y) * Math.min(1, dt * 12);
 
         carPivot.position.set(state.x, state.y, state.z);
         carPivot.rotation.set(0, state.yaw, -state.steerVisual * 0.06);
