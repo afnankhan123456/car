@@ -577,33 +577,26 @@
             nycGroup = new THREE.Group();
             nycGroup.add(city);
             scene.add(nycGroup);
+
+            // EXACT verified transform for newyork.glb (bypasses Three.js r128 Box3 bug on KHR_mesh_quantization INT16!)
+            // Verified true bounds: X[-1012.8..2688.6] center=837.9, Y[-152.2..369.1] min=-152.2, Z[-5747.6..-2976.1] center=-4361.8
+            const NYC_SCALE = 0.070243;
+            city.scale.setScalar(NYC_SCALE);
+            city.position.set(
+              -837.9 * NYC_SCALE,
+              152.2 * NYC_SCALE,
+              4361.8 * NYC_SCALE
+            );
             nycGroup.updateMatrixWorld(true);
 
-            const box = new THREE.Box3().setFromObject(city);
-            const size = box.getSize(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-            // Scale full New York map large enough to drive on smoothly
-            const targetSize = 260;
-            const scale = targetSize / maxDim;
-            city.scale.multiplyScalar(scale);
-            nycGroup.updateMatrixWorld(true);
-
-            const box2 = new THREE.Box3().setFromObject(city);
-            const center = box2.getCenter(new THREE.Vector3());
-            city.position.x -= center.x;
-            city.position.y -= box2.min.y;
-            city.position.z -= center.z;
-            nycGroup.updateMatrixWorld(true);
-
-            const finalBox = new THREE.Box3().setFromObject(city);
-            const finalSize = finalBox.getSize(new THREE.Vector3());
-            worldBounds.minX = finalBox.min.x + Math.max(4, finalSize.x * 0.06);
-            worldBounds.maxX = finalBox.max.x - Math.max(4, finalSize.x * 0.06);
-            worldBounds.minZ = finalBox.min.z + Math.max(4, finalSize.z * 0.06);
-            worldBounds.maxZ = finalBox.max.z - Math.max(4, finalSize.z * 0.06);
-            worldBounds.topY = finalBox.max.y + 40;
-            worldBounds.sizeX = finalSize.x;
-            worldBounds.sizeZ = finalSize.z;
+            worldBounds.minX = -115;
+            worldBounds.maxX =  115;
+            worldBounds.minZ =  -85;
+            worldBounds.maxZ =   85;
+            worldBounds.topY =   80;
+            worldBounds.sizeX = 260;
+            worldBounds.sizeZ = 195;
+            console.log('[NYC] Placed with verified scale:', NYC_SCALE, 'pos:', city.position.toArray());
 
             nycMeshes = [];
             const seenTex = new Set();
@@ -706,6 +699,7 @@
           state.spawnZ = 0;
           state.spawnYaw = 0;
         }
+        console.log('[Spawn]', { x: state.spawnX.toFixed(1), y: state.spawnY.toFixed(1), z: state.spawnZ.toFixed(1), hits: candidates.length });
         resetCarToSpawn();
       }
 
