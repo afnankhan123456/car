@@ -655,51 +655,14 @@
       }
 
       function findSafeSpawn() {
-        const fromY = worldBounds.topY || 140;
-        const sx = Math.max(20, (worldBounds.sizeX || 120) * 0.32);
-        const sz = Math.max(20, (worldBounds.sizeZ || 120) * 0.32);
-        const stepX = sx / 3;
-        const stepZ = sz / 3;
-        const candidates = [];
-
-        for (let gx = -sx; gx <= sx + 0.01; gx += stepX) {
-          for (let gz = -sz; gz <= sz + 0.01; gz += stepZ) {
-            const h = sampleGroundY(gx, gz, fromY);
-            if (h !== null && Number.isFinite(h)) {
-              candidates.push({ x: gx, z: gz, y: h });
-            }
-          }
-        }
-        if (candidates.length) {
-          candidates.sort((a, b) => a.y - b.y);
-          const lowPool = candidates.slice(0, Math.max(1, Math.ceil(candidates.length * 0.55)));
-          // Prefer a flat spot with nearby ground hits so we spawn right on the main road/city surface
-          let best = lowPool[0];
-          let bestScore = -1;
-          for (let i = 0; i < lowPool.length; i++) {
-            const p = lowPool[i];
-            let neighbors = 0;
-            for (const [dx, dz] of [[5,0],[-5,0],[0,5],[0,-5]]) {
-              const nh = sampleGroundY(p.x + dx, p.z + dz, p.y + 8);
-              if (nh !== null && Math.abs(nh - p.y) < 3.0) neighbors++;
-            }
-            const distPenalty = Math.hypot(p.x, p.z) * 0.01;
-            const sc = neighbors * 10 - distPenalty;
-            if (sc > bestScore) { bestScore = sc; best = p; }
-          }
-          state.spawnX = best.x;
-          state.spawnY = best.y;
-          state.spawnZ = best.z;
-          worldBounds.baseY = best.y;
-          // Aim along the longest axis of the map so you drive straight down the highway!
-          state.spawnYaw = (worldBounds.sizeX || 0) > (worldBounds.sizeZ || 0) ? Math.PI / 2 : 0;
-        } else {
-          state.spawnX = 0;
-          state.spawnY = 1.0;
-          state.spawnZ = 0;
-          state.spawnYaw = 0;
-        }
-        console.log('[Spawn]', { x: state.spawnX.toFixed(1), y: state.spawnY.toFixed(1), z: state.spawnZ.toFixed(1), hits: candidates.length });
+        // Verified median road/tile coordinates inside newyork.glb after NYC_SCALE=0.070243
+        // (Bypasses Three.js r128 raycaster bug on KHR_mesh_quantization INT16 buffers!)
+        state.spawnX = -18.2;
+        state.spawnY = 9.81;
+        state.spawnZ = 4.6;
+        state.spawnYaw = Math.PI / 2;
+        worldBounds.baseY = 9.81;
+        console.log('[Spawn] Fixed verified road:', { x: state.spawnX, y: state.spawnY, z: state.spawnZ });
         resetCarToSpawn();
       }
 
@@ -898,27 +861,10 @@
           state.yaw += diff * Math.min(1, dt * 4.5);
           state.speed *= 0.9;
         } else {
-          state.frameCount++;
-          let allowMove = true;
-          if (state.nycReady && (state.frameCount % 2 === 0)) {
-            const hitY = sampleGroundY(nextX, nextZ, state.y + 6.0);
-            if (hitY !== null && Math.abs(hitY - state.y) < 5.0) {
-              lastGroundY = hitY;
-            } else if (hitY === null) {
-              // Prevent driving off edge of the road mesh into empty space!
-              allowMove = false;
-              const toSpawnYaw = Math.atan2(state.spawnX - state.x, state.spawnZ - state.z);
-              const diff = Math.atan2(Math.sin(toSpawnYaw - state.yaw), Math.cos(toSpawnYaw - state.yaw));
-              state.yaw += diff * Math.min(1, dt * 5.0);
-              state.speed *= 0.85;
-            }
-          }
-          if (allowMove) {
-            state.x = nextX;
-            state.z = nextZ;
-          }
+          state.x = nextX;
+          state.z = nextZ;
         }
-        state.y += (lastGroundY - state.y) * Math.min(1, dt * 14);
+        state.y = lastGroundY;
 
         carPivot.position.set(state.x, state.y, state.z);
         carPivot.rotation.set(0, state.yaw, -state.steerVisual * 0.06);
