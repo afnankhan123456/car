@@ -777,12 +777,13 @@
                 const box = new THREE.Box3().setFromObject(city);
                 const size = box.getSize(new THREE.Vector3());
                 const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-                const scale = 48 / maxDim;
+                const scale = 108 / maxDim;
                 city.scale.setScalar(scale);
 
                 const box2 = new THREE.Box3().setFromObject(city);
                 const center = box2.getCenter(new THREE.Vector3());
-                city.position.set(-center.x, -box2.min.y - 1.5, -42);
+                // Align exact bottom of New York model at local y=0, centered in X/Z
+                city.position.set(-center.x, -box2.min.y, -center.z);
 
                 // ZERO-HANG optimizations for 47 meshes & 64 textures
                 const seenTex = new Set();
@@ -857,30 +858,39 @@
         if (!car3d.renderer || !car3d.scene || !car3d.camera || car3d.contextLost) return;
         if (!car3d.ready && !car3d.nycReady) return;
         if (car3d.model) car3d.model.visible = !!(use3D && car3d.ready && !blink);
+        // Keep camera transform updated first so horizon math matches EVERY screen size
+        car3d.camera.position.set(0, 1.38, 5.4);
+        car3d.camera.lookAt(0, 0.25, 0);
+        car3d.camera.updateMatrixWorld(true);
+
         if (car3d.nyc) {
-          car3d.nyc.visible = (state.curZoneIdx !== 2);
-          if (car3d.nyc.visible) {
-            car3d.nyc.position.x = Math.sin(state.skyOffset * 0.45) * 4.5 - state.playerX * 1.4;
-            car3d.nyc.position.y = state.mode === 'menu' ? 0.65 : 0.15;
-          }
+          car3d.nyc.visible = true;
+          const nycZ = -46;
+          // Exact world Y where the camera center ray (screen y = H*0.50 horizon) intersects z = nycZ
+          const slopeY = (0.25 - 1.38) / (0 - 5.4); // dy per +dz
+          const horizonWorldY = 1.38 + slopeY * (nycZ - 5.4);
+          // Slight sink (-1.2) so base of 3D city/bridge tucks seamlessly behind the road edge with ZERO gap/float
+          car3d.nyc.position.set(
+            Math.sin(state.skyOffset * 0.35) * 6.0 - state.playerX * 2.2,
+            horizonWorldY - 1.15,
+            nycZ
+          );
         }
         if (!use3D || !car3d.ready || blink) {
           car3d.renderer.render(car3d.scene, car3d.camera);
           return;
         }
-        const baseY = state.mode === 'menu' ? -0.46 : -0.92;
+        const baseY = state.mode === 'menu' ? -0.46 : -0.94;
         const worldY = baseY + bounce * 0.003;
         car3d.model.position.set(0, worldY, 0);
         car3d.model.rotation.z = -state.steerVisual * 0.72;
         car3d.model.rotation.y = -state.steerVisual * 0.95;
-        car3d.camera.position.set(0, 1.38, 5.4);
-        car3d.camera.lookAt(0, 0.25, 0);
         car3d.model.updateMatrixWorld(true);
-        car3d.camera.updateMatrixWorld(true);
 
-        _pCenter.set(0, worldY, 0).project(car3d.camera);
-        _pLeft.set(-0.78, worldY, 0).project(car3d.camera);
-        _pRight.set(0.78, worldY, 0).project(car3d.camera);
+        // Actual scaled McLaren half-width is ~0.52 (not 0.78) so shadow fits tightly beneath tires
+        _pCenter.set(0, worldY, 0.35).project(car3d.camera);
+        _pLeft.set(-0.52, worldY, 0.35).project(car3d.camera);
+        _pRight.set(0.52, worldY, 0.35).project(car3d.camera);
         car3d.tireScreenY = (-_pCenter.y * 0.5 + 0.5) * H;
         car3d.tireScreenW = Math.abs(_pRight.x - _pLeft.x) * 0.5 * W;
 
@@ -1316,7 +1326,8 @@
           ctx.beginPath(); ctx.arc(sx, sy, st.r, 0, Math.PI * 2); ctx.fill();
         }
 
-        // 5) Distant horizon city/hill silhouettes with glowing window bokeh (NO duplicate photo seam!)
+        // 5) Distant 2D horizon skyline silhouettes (hidden automatically when 3D New York model is active!)
+        if (!car3d.nycReady) {
         const shiftPx = ((state.skyOffset * 180) % W + W) % W;
         const bCount = SKYLINE.length;
         ctx.save();
@@ -1345,6 +1356,7 @@
           }
         }
         ctx.restore();
+        }
 
         // 6) Smooth horizon mist band so sky melts organically into the curved road
         const mist = ctx.createLinearGradient(0, horizonY - 46, 0, horizonY + 18);
@@ -1357,6 +1369,7 @@
 
       // Draw rich night-mode roadside props per zone
       function drawScenerySprite(spr, x, y, scale, roadW, zoneIdx, time) {
+        if (car3d.nycReady && spr.type !== 'lamp_amber' && spr.type !== 'lamp_led' && spr.type !== 'lamp_bridge') return;
         const s = scale * W * 1.48;
         if (s < 0.045) return;
         ctx.save();
@@ -2114,13 +2127,13 @@
               ctx.beginPath(); ctx.arc(0, 0, sw * 0.74, 0, Math.PI * 2); ctx.fill();
               ctx.scale(1, 1 / 0.24);
             }
-            // Tight under-chassis AO + left/right tire contact patches directly touching the road!
+            // Tight under-chassis AO + left/right tire contact patches tucked directly under tires
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+            ctx.beginPath(); ctx.ellipse(0, 3, sw * 0.44, 7, 0, 0, Math.PI * 2); ctx.fill();
             ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
-            ctx.beginPath(); ctx.ellipse(0, 2, sw * 0.54, 12, 0, 0, Math.PI * 2); ctx.fill();
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.92)';
             ctx.beginPath();
-            ctx.ellipse(-sw * 0.34, 0, sw * 0.16, 7, 0, 0, Math.PI * 2);
-            ctx.ellipse(sw * 0.34, 0, sw * 0.16, 7, 0, 0, Math.PI * 2);
+            ctx.ellipse(-sw * 0.32, 1, sw * 0.13, 5, 0, 0, Math.PI * 2);
+            ctx.ellipse(sw * 0.32, 1, sw * 0.13, 5, 0, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           } else {
