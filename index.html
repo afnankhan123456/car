@@ -116,6 +116,7 @@
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://unpkg.com/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
+  <script src="https://unpkg.com/meshoptimizer@0.17.0/meshopt_decoder.js"></script>
   <script src="https://unpkg.com/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 </head>
 <body>
@@ -591,10 +592,12 @@
       // 3D PLAYER CAR OVERLAY (McLaren 600LT GLB from GitHub + Fallback!)
       // ================================================================
       const MCLAREN_URLS = [
+        './mclaren_600lt-v1-compressed.glb',
         'https://cdn.jsdelivr.net/gh/afnankhan123456/car@main/mclaren_600lt-v1-compressed.glb',
         'https://raw.githubusercontent.com/afnankhan123456/car/main/mclaren_600lt-v1-compressed.glb'
       ];
       const NYC_URLS = [
+        './newyork.glb',
         'https://cdn.jsdelivr.net/gh/afnankhan123456/car@main/newyork.glb',
         'https://raw.githubusercontent.com/afnankhan123456/car/main/newyork.glb'
       ];
@@ -609,25 +612,55 @@
         nycReady: false,
         ready: false,
         failed: false,
+        initialized: false,
+        contextLost: false,
         tireScreenY: 0,
         tireScreenW: 0
       };
+      // Pre-allocated vectors for zero-GC per-frame projection
+      let _pCenter = null, _pLeft = null, _pRight = null;
+
+      function setBadge(text, autoHideMs) {
+        if (!car3d.badge) return;
+        car3d.badge.classList.remove('hidden');
+        car3d.badge.textContent = text;
+        if (car3d._badgeTimer) { clearTimeout(car3d._badgeTimer); car3d._badgeTimer = null; }
+        if (autoHideMs > 0) {
+          car3d._badgeTimer = setTimeout(() => { car3d.badge.classList.add('hidden'); }, autoHideMs);
+        }
+      }
 
       function initCar3D() {
+        if (car3d.initialized) return;
+        car3d.initialized = true;
         if (!window.THREE || !THREE.GLTFLoader || !car3d.canvas) {
           car3d.failed = true;
           if (car3d.badge) { car3d.badge.textContent = '3D unavailable • HD Sprite Active'; setTimeout(() => car3d.badge.classList.add('hidden'), 2600); }
           return;
         }
         try {
-          car3d.renderer = new THREE.WebGLRenderer({ canvas: car3d.canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-          car3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+          _pCenter = new THREE.Vector3();
+          _pLeft = new THREE.Vector3();
+          _pRight = new THREE.Vector3();
+          const lowEnd = (navigator.hardwareConcurrency || 4) <= 4;
+          car3d.renderer = new THREE.WebGLRenderer({ canvas: car3d.canvas, alpha: true, antialias: !lowEnd, powerPreference: 'high-performance' });
+          car3d.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowEnd ? 1.0 : 1.25));
+          car3d.renderer.shadowMap.enabled = false;
           car3d.renderer.outputEncoding = THREE.sRGBEncoding;
           car3d.renderer.toneMapping = THREE.ACESFilmicToneMapping;
           car3d.renderer.toneMappingExposure = 1.25;
 
+          car3d.canvas.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            car3d.contextLost = true;
+            setBadge('3D paused • HD Sprite Active', 2400);
+          }, false);
+          car3d.canvas.addEventListener('webglcontextrestored', () => {
+            car3d.contextLost = false;
+          }, false);
+
           car3d.scene = new THREE.Scene();
-          car3d.camera = new THREE.PerspectiveCamera(42, W / Math.max(1, H), 0.1, 140);
+          car3d.camera = new THREE.PerspectiveCamera(42, W / Math.max(1, H), 0.1, 260);
           car3d.camera.position.set(0, 1.38, 5.4);
           car3d.camera.lookAt(0, 0.35, 0);
 
@@ -655,12 +688,16 @@
             draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.4.3/');
             loader.setDRACOLoader(draco);
           }
+          if (window.MeshoptDecoder && typeof loader.setMeshoptDecoder === 'function') {
+            loader.setMeshoptDecoder(window.MeshoptDecoder);
+          }
 
           let urlIdx = 0;
           const tryLoad = () => {
             if (urlIdx >= MCLAREN_URLS.length) {
               car3d.failed = true;
-              if (car3d.badge) { car3d.badge.textContent = 'HD Car Active • Loading NYC...'; } setTimeout(() => loadNYC3D(loader), 400);
+              setBadge('HD Car Active • Loading NYC...', 0);
+              setTimeout(() => loadNYC3D(loader), 350);
               return;
             }
             const url = MCLAREN_URLS[urlIdx++];
@@ -668,7 +705,6 @@
               url,
               (gltf) => {
                 const root = gltf.scene;
-                // Auto-normalize size & ground tires cleanly at y=0 facing AWAY (chase cam rear view!)
                 const box = new THREE.Box3().setFromObject(root);
                 const size = box.getSize(new THREE.Vector3());
                 const maxDim = Math.max(size.x, size.y, size.z, 0.001);
@@ -680,13 +716,18 @@
                 root.position.x -= center.x;
                 root.position.z -= center.z;
                 root.position.y -= box2.min.y;
-                // Rotate so rear faces the camera (standard GLB forward is +Z or -Z; Math.PI turns rear toward +Z camera)
                 root.rotation.y = Math.PI;
 
-                // Boost metallic night reflections slightly
                 root.traverse((obj) => {
-                  if (obj.isMesh && obj.material) {
-                    obj.material.envMapIntensity = 1.4;
+                  if (obj.isMesh) {
+                    obj.castShadow = false;
+                    obj.receiveShadow = false;
+                    const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+                    for (let i = 0; i < mats.length; i++) {
+                      const m = mats[i];
+                      m.envMapIntensity = 1.3;
+                      if (m.map) m.map.anisotropy = 1;
+                    }
                   }
                 });
 
@@ -695,14 +736,19 @@
                 car3d.model = pivot;
                 car3d.scene.add(pivot);
                 car3d.ready = true;
-                if (car3d.badge) {
-                  car3d.badge.textContent = 'McLaren 3D Ready • Loading NYC...';
+                setBadge('McLaren 3D Ready • Loading NYC...', 0);
+                // Pre-compile McLaren shaders immediately to avoid first-frame stutter
+                if (car3d.renderer && !car3d.contextLost) {
+                  try { car3d.renderer.compile(car3d.scene, car3d.camera); } catch (_) {}
                 }
-                // Defer NYC 3D load so McLaren & game NEVER hang at startup!
-                setTimeout(() => loadNYC3D(loader), 650);
+                // Defer NYC 3D load slightly so menu stays silky smooth
+                setTimeout(() => loadNYC3D(loader), 500);
               },
               undefined,
-              () => { tryLoad(); }
+              (err) => {
+                console.warn('[Car3D] Failed to load:', url, err);
+                tryLoad();
+              }
             );
           };
           tryLoad();
@@ -713,63 +759,91 @@
       }
 
       function loadNYC3D(loader) {
-        if (!car3d.scene || !loader || car3d.nycReady) return;
-        let idx = 0;
-        const tryNYC = () => {
-          if (idx >= NYC_URLS.length) {
-            if (car3d.badge) {
-              car3d.badge.textContent = car3d.ready ? '3D McLaren 600LT Ready ✓' : 'HD World Ready';
-              setTimeout(() => car3d.badge.classList.add('hidden'), 2000);
+        if (!car3d.scene || !loader || car3d.nycReady || car3d._nycLoading) return;
+        car3d._nycLoading = true;
+        const start = () => {
+          let idx = 0;
+          const tryNYC = () => {
+            if (idx >= NYC_URLS.length) {
+              car3d._nycLoading = false;
+              setBadge(car3d.ready ? '3D McLaren 600LT Ready ✓' : 'HD World Ready', 2200);
+              return;
             }
-            return;
-          }
-          const url = NYC_URLS[idx++];
-          loader.load(
-            url,
-            (gltf) => {
-              const city = gltf.scene;
-              // Normalize & push far behind road horizon so it NEVER blocks player car or road!
-              const box = new THREE.Box3().setFromObject(city);
-              const size = box.getSize(new THREE.Vector3());
-              const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-              const scale = 34 / maxDim;
-              city.scale.setScalar(scale);
+            const url = NYC_URLS[idx++];
+            loader.load(
+              url,
+              (gltf) => {
+                const city = gltf.scene;
+                const box = new THREE.Box3().setFromObject(city);
+                const size = box.getSize(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+                const scale = 48 / maxDim;
+                city.scale.setScalar(scale);
 
-              const box2 = new THREE.Box3().setFromObject(city);
-              const center = box2.getCenter(new THREE.Vector3());
-              city.position.set(-center.x, -box2.min.y - 1.2, -32);
+                const box2 = new THREE.Box3().setFromObject(city);
+                const center = box2.getCenter(new THREE.Vector3());
+                city.position.set(-center.x, -box2.min.y - 1.5, -42);
 
-              // ZERO-HANG optimizations: disable shadows, downgrade heavy materials safely, freeze static matrices!
-              city.traverse((obj) => {
-                if (obj.isMesh) {
-                  obj.castShadow = false;
-                  obj.receiveShadow = false;
-                  obj.frustumCulled = true;
-                  if (obj.material) {
-                    obj.material.depthWrite = true;
-                    obj.material.side = THREE.FrontSide;
+                // ZERO-HANG optimizations for 47 meshes & 64 textures
+                const seenTex = new Set();
+                city.traverse((obj) => {
+                  if (obj.isMesh) {
+                    obj.castShadow = false;
+                    obj.receiveShadow = false;
+                    obj.frustumCulled = true;
+                    const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+                    for (let i = 0; i < mats.length; i++) {
+                      const m = mats[i];
+                      m.depthWrite = true;
+                      m.side = THREE.FrontSide;
+                      m.envMapIntensity = 0;
+                      if (typeof m.roughness === 'number') m.roughness = Math.max(m.roughness, 0.78);
+                      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap']) {
+                        const tex = m[key];
+                        if (tex && !seenTex.has(tex)) {
+                          seenTex.add(tex);
+                          tex.anisotropy = 1;
+                          tex.generateMipmaps = false;
+                          tex.minFilter = THREE.LinearFilter;
+                        }
+                      }
+                    }
+                    obj.updateMatrix();
+                    obj.matrixAutoUpdate = false;
                   }
-                  obj.updateMatrix();
-                  obj.matrixAutoUpdate = false;
-                }
-              });
+                });
 
-              const cityPivot = new THREE.Group();
-              cityPivot.add(city);
-              car3d.nyc = cityPivot;
-              car3d.nycReady = true;
-              car3d.scene.add(cityPivot);
+                const cityPivot = new THREE.Group();
+                cityPivot.add(city);
+                car3d.nyc = cityPivot;
+                car3d.nycReady = true;
+                car3d._nycLoading = false;
+                car3d.scene.add(cityPivot);
 
-              if (car3d.badge) {
-                car3d.badge.textContent = '3D McLaren + New York Ready ✓';
-                setTimeout(() => car3d.badge.classList.add('hidden'), 2400);
+                // Compile shaders cleanly on next idle slice to avoid frame spike
+                setTimeout(() => {
+                  if (car3d.renderer && !car3d.contextLost) {
+                    try { car3d.renderer.compile(car3d.scene, car3d.camera); } catch (_) {}
+                  }
+                }, 60);
+
+                setBadge(car3d.ready ? '3D McLaren + New York Ready ✓' : '3D New York Ready ✓', 2400);
+              },
+              undefined,
+              (err) => {
+                console.warn('[NYC3D] Failed to load:', url, err);
+                tryNYC();
               }
-            },
-            undefined,
-            () => { tryNYC(); }
-          );
+            );
+          };
+          tryNYC();
         };
-        tryNYC();
+
+        if (window.MeshoptDecoder && window.MeshoptDecoder.ready && typeof window.MeshoptDecoder.ready.then === 'function') {
+          window.MeshoptDecoder.ready.then(start).catch(() => start());
+        } else {
+          start();
+        }
       }
 
       function resizeCar3D() {
@@ -780,14 +854,10 @@
       }
 
       function renderCar3D(heroY, bounce, blink, use3D) {
-        if (!car3d.renderer || !car3d.scene || !car3d.camera) return;
-        if (!car3d.ready && !car3d.nycReady) {
-          car3d.renderer.clear();
-          return;
-        }
+        if (!car3d.renderer || !car3d.scene || !car3d.camera || car3d.contextLost) return;
+        if (!car3d.ready && !car3d.nycReady) return;
         if (car3d.model) car3d.model.visible = !!(use3D && car3d.ready && !blink);
         if (car3d.nyc) {
-          // Keep 3D New York skyline softly framed across City & Highway zones (hidden on London Bridge river span!)
           car3d.nyc.visible = (state.curZoneIdx !== 2);
           if (car3d.nyc.visible) {
             car3d.nyc.position.x = Math.sin(state.skyOffset * 0.45) * 4.5 - state.playerX * 1.4;
@@ -798,7 +868,6 @@
           car3d.renderer.render(car3d.scene, car3d.camera);
           return;
         }
-        // Exact grounded Y: lower on road when playing, nicely framed above garage dock on menu
         const baseY = state.mode === 'menu' ? -0.46 : -0.92;
         const worldY = baseY + bounce * 0.003;
         car3d.model.position.set(0, worldY, 0);
@@ -809,12 +878,11 @@
         car3d.model.updateMatrixWorld(true);
         car3d.camera.updateMatrixWorld(true);
 
-        // Mathematically project exact bottom of 3D tires (local y=0) to 2D screen pixels!
-        const pCenter = new THREE.Vector3(0, worldY, 0).project(car3d.camera);
-        const pLeft   = new THREE.Vector3(-0.78, worldY, 0).project(car3d.camera);
-        const pRight  = new THREE.Vector3(0.78, worldY, 0).project(car3d.camera);
-        car3d.tireScreenY = (-pCenter.y * 0.5 + 0.5) * H;
-        car3d.tireScreenW = Math.abs(pRight.x - pLeft.x) * 0.5 * W;
+        _pCenter.set(0, worldY, 0).project(car3d.camera);
+        _pLeft.set(-0.78, worldY, 0).project(car3d.camera);
+        _pRight.set(0.78, worldY, 0).project(car3d.camera);
+        car3d.tireScreenY = (-_pCenter.y * 0.5 + 0.5) * H;
+        car3d.tireScreenW = Math.abs(_pRight.x - _pLeft.x) * 0.5 * W;
 
         car3d.renderer.render(car3d.scene, car3d.camera);
       }
@@ -1747,7 +1815,6 @@
 
         el.hudScore.textContent = state.score.toLocaleString();
         el.hudBest.textContent = bestScore.toLocaleString();
-        initCar3D();
         el.hudCoins.textContent = state.coins;
         el.hudSpeed.textContent = kmh;
         el.hudNitroPct.textContent = Math.round(state.nitro) + '%';
