@@ -636,7 +636,7 @@
             };
 
             const isRoadName = (n) => /road|asphalt|highway|intersection|lane|crossing|markings|sidewalk|bridge_baked/i.test(n);
-            const isWallName = (n) => /wall|brick|barrier|bunker|fence|railing|tunnel|bridge_structure|concrete_trim/i.test(n);
+            const isWallName = (n) => /lotta_walls|brick|barrier|bunker|fence|railing/i.test(n);
 
             nycMeshes = [];
             roadMeshes = [];
@@ -694,6 +694,7 @@
               const cg = new THREE.BufferGeometry();
               cg.setAttribute('position', new THREE.BufferAttribute(verts, 3));
               cg.computeBoundingBox();
+              cg.computeVertexNormals();
               cg.computeBoundingSphere();
               return new THREE.Mesh(cg, colMat);
             };
@@ -910,8 +911,8 @@
       // ================================================================
       // MAIN 3D GAME LOOP
       // ================================================================
-      const MAX_SPEED = 14;
-      const NITRO_SPEED = 22;
+      const MAX_SPEED = 16;
+      const NITRO_SPEED = 24;
       let lastTime = performance.now();
 
       function update(dt) {
@@ -987,65 +988,53 @@
             let blocked = false;
             const dirSign = state.speed >= 0 ? 1 : -1;
 
-            // 1) Wall / Barrier / Railing collision (3 short bumper rays: center, left, right)
+            // 1) True VERTICAL wall / barrier / building collision only (ignores flat concrete/road surfaces!)
             if (wallColliders.length) {
-              sideVec.set(-fz, 0, fx); // perpendicular right vector
-              const offsets = [0, -0.78, 0.78];
-              for (let o = 0; o < offsets.length; o++) {
-                rayOrigin.set(
-                  state.x + sideVec.x * offsets[o],
-                  state.y + 0.9,
-                  state.z + sideVec.z * offsets[o]
-                );
-                fwdRay.set(fx * dirSign, 0, fz * dirSign).normalize();
-                raycaster.set(rayOrigin, fwdRay);
-                raycaster.far = 2.6;
-                const wHits = raycaster.intersectObjects(wallColliders, false);
-                raycaster.far = Infinity;
-                if (wHits.length > 0 && wHits[0].distance < 2.35) {
+              rayOrigin.set(state.x, state.y + 1.05, state.z);
+              fwdRay.set(fx * dirSign, 0, fz * dirSign).normalize();
+              raycaster.set(rayOrigin, fwdRay);
+              raycaster.far = 2.0;
+              const wHits = raycaster.intersectObjects(wallColliders, false);
+              raycaster.far = Infinity;
+              for (let i = 0; i < wHits.length; i++) {
+                const h = wHits[i];
+                if (h.distance < 1.55 && h.face && Math.abs(h.face.normal.y) < 0.45) {
                   blocked = true;
                   break;
                 }
               }
             }
 
-            // 2) Road-only check + exact surface height (NEVER sink into road, NEVER drive onto grass!)
-            if (!blocked && roadColliders.length) {
-              const probeX = nextX + fx * (dirSign * 1.1);
-              const probeZ = nextZ + fz * (dirSign * 1.1);
-              rayOrigin.set(probeX, state.y + 4.5, probeZ);
-              raycaster.set(rayOrigin, rayDown);
-              raycaster.far = 10.0;
-              const rHits = raycaster.intersectObjects(roadColliders, false);
-              raycaster.far = Infinity;
-              if (rHits.length > 0) {
-                // Choose road hit closest to current car height so overpasses never yank the car upward
-                let bestY = null;
-                let bestDiff = 3.2;
-                for (let i = 0; i < rHits.length; i++) {
-                  const hy = rHits[i].point.y;
-                  const diff = Math.abs(hy - state.y);
-                  if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestY = hy;
-                  }
-                }
-                if (bestY !== null) {
-                  lastGroundY = bestY + 0.06;
-                } else {
-                  blocked = true;
-                }
-              } else {
-                // Off-road: stop cleanly so car stays strictly on the road!
-                blocked = true;
-              }
-            }
-
             if (blocked) {
+              // Gentle bounce-back stop so car never freezes permanently inside a wall
               state.speed = 0;
             } else {
               state.x = nextX;
               state.z = nextZ;
+
+              // 2) Smooth road height following (NEVER sinks into ramps/bridges, NEVER freezes on tile seams!)
+              if (roadColliders.length) {
+                rayOrigin.set(state.x, state.y + 5.0, state.z);
+                raycaster.set(rayOrigin, rayDown);
+                raycaster.far = 12.0;
+                const rHits = raycaster.intersectObjects(roadColliders, false);
+                raycaster.far = Infinity;
+                if (rHits.length > 0) {
+                  let bestY = null;
+                  let bestDiff = 4.0;
+                  for (let i = 0; i < rHits.length; i++) {
+                    const hy = rHits[i].point.y;
+                    const diff = Math.abs(hy - state.y);
+                    if (diff < bestDiff) {
+                      bestDiff = diff;
+                      bestY = hy;
+                    }
+                  }
+                  if (bestY !== null) {
+                    lastGroundY = bestY + 0.08;
+                  }
+                }
+              }
             }
           }
         }
